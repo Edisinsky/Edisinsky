@@ -27,6 +27,7 @@ def tema(bg, panel, line, ok, muted="#C9C6E8", bad="#FF6B6B"):
     return {"BG": bg, "PANEL": panel, "LINE": line, "OK": ok, "MUTED": muted, "BAD": bad}
 
 
+CLARO = "#DAD7EF"
 SALIDA = Path(__file__).parent
 ICONOS = json.loads((SALIDA / "iconos.json").read_text(encoding="utf-8"))
 
@@ -41,11 +42,16 @@ def marca(nombre, x, y, t, color):
     return f'<path transform="translate({x:.1f} {y:.1f}) scale({t / 24:.3f})" fill="{color}" d="{ICONOS["marcas"][nombre]}"/>'
 
 
+def peso_id(ejes):
+    return "g" + "".join(str(v) for v in ejes.values())
+
+
 class Letra:
     def __init__(self, ruta, **ejes):
         self.f = instantiateVariableFont(TTFont(ruta), ejes)
         self.gs, self.cmap = self.f.getGlyphSet(), self.f.getBestCmap()
         self.upm = self.f["head"].unitsPerEm
+        self.id = f"{peso_id(ejes)}"
 
     def ancho(self, s, t):
         return sum(self.gs[self.cmap[ord(c)]].width for c in s) * t / self.upm
@@ -63,6 +69,87 @@ class Letra:
                 out.append(f'<path transform="translate({x:.1f} {y}) scale({k:.4f} {-k:.4f})" d="{pen.getCommands()}"/>')
             x += g.width * k
         return out
+
+
+def marco(w, h, titulo, css, cuerpo, luces):
+    """Documento SVG con fondo del tema y dos luces de color en las esquinas."""
+    css += "@media(prefers-reduced-motion:reduce){*{animation:none!important}}"
+    grad = "".join(f'<radialGradient id="luz{i}"><stop stop-color="{c}" stop-opacity=".34"/><stop offset="1" stop-color="{c}" stop-opacity="0"/></radialGradient>'
+                   for i, c in enumerate(luces))
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h:.0f}" viewBox="0 0 {w} {h:.0f}" role="img">'
+            f'<title>{titulo}</title><style>{css}</style><defs><clipPath id="borde"><rect width="{w}" height="{h:.0f}" rx="20"/></clipPath>{grad}</defs>'
+            f'<g clip-path="url(#borde)"><rect width="{w}" height="{h:.0f}" fill="{BG}"/>'
+            f'<ellipse cx="{w}" cy="0" rx="{w * .48:.0f}" ry="{min(h * .9, 330):.0f}" fill="url(#luz0)"/>'
+            f'<ellipse cx="0" cy="{h:.0f}" rx="{w * .48:.0f}" ry="{min(h * .9, 330):.0f}" fill="url(#luz1)"/></g>{cuerpo}</svg>')
+
+
+class Parrafos:
+    """Compone texto con ajuste de línea. Cada glifo se define una vez y se reutiliza."""
+
+    def __init__(self):
+        self.defs, self.out = {}, []
+
+    def poner(self, fuente, texto, x, y, t, w, alto, color, fuerte=None):
+        """Escribe `texto` desde la línea base y; lo que va entre ** usa el color `fuerte`. Devuelve la y siguiente."""
+        k, esp = t / fuente.upm, fuente.ancho(" ", t)
+        palabras = [(p, i % 2) for i, tramo in enumerate(texto.split("**")) for p in tramo.replace(" ", " \0").split("\0") if p]
+        # une fragmentos pegados ("**lote**,") para no cortarlos entre líneas
+        grupos, act = [], []
+        for p, f in palabras:
+            act.append((p.rstrip(" "), f))
+            if p.endswith(" "):
+                grupos.append(act)
+                act = []
+        grupos.append(act)
+        cx = x
+        for g in grupos:
+            an = sum(fuente.ancho(p, t) for p, _ in g)
+            if cx > x and cx + an > x + w:
+                cx, y = x, y + alto
+            for p, f in g:
+                usos, u = "", 0
+                for ch in p:
+                    n = fuente.cmap[ord(ch)]
+                    gid = f"{fuente.id}{ord(ch)}"
+                    if gid not in self.defs:
+                        pen = SVGPathPen(fuente.gs, ntos=lambda v: f"{v:.0f}")
+                        fuente.gs[n].draw(pen)
+                        self.defs[gid] = pen.getCommands()
+                    usos += f'<use href="#{gid}" x="{u:.0f}"/>'
+                    u += fuente.gs[n].width
+                self.out.append(f'<g transform="translate({cx:.1f} {y:.1f}) scale({k:.4f} {-k:.4f})" fill="{(fuerte or OK) if f else color}">{usos}</g>')
+                cx += u * k
+            cx += esp
+        return y + alto
+
+    def svg(self):
+        return "<defs>" + "".join(f'<path id="{i}" d="{d}"/>' for i, d in self.defs.items()) + "</defs>" + "".join(self.out)
+
+
+def dibujo_etiqueta(s, x, y, k=1, col=None):
+    """Etiqueta en dos piezas: icono sobre el acento de la tarjeta y nombre sobre fondo oscuro. Devuelve (svg, ancho)."""
+    n, col = TECNO[s], col or OK
+    s = VISIBLE.get(s, s)
+    w = round(48 + TXT.ancho(s, 17) + 14)
+    ti = 28 if n == "dotnet" else 20
+    dib = (marca if n in ICONOS["marcas"] else icono)(n, 19 - ti / 2, 18 - ti / 2, ti, BG)
+    return (f'<g transform="translate({x:.1f} {y:.1f}) scale({k})"><rect x="1" y="1" width="{w - 2}" height="34" rx="10" fill="{PANEL}"/>'
+            f'<path d="M38 1H11A10 10 0 0 0 1 11V25A10 10 0 0 0 11 35H38Z" fill="{col}"/>'
+            f'<rect x="1" y="1" width="{w - 2}" height="34" rx="10" fill="none" stroke="{col}" stroke-width="1.5"/>{dib}'
+            f'<g fill="{FG}">{"".join(TXT.glifos(s, 48, 24, 17))}</g></g>'), w * k
+
+
+def fila_etiquetas(nombres, x, y, w, k=1, col=None):
+    """Etiquetas con ajuste de línea. Devuelve (svg, y siguiente)."""
+    out, cx = "", x
+    for s in nombres:
+        g, an = dibujo_etiqueta(s, cx, y, k, col)
+        if cx > x and cx + an > x + w:
+            cx, y = x, y + 43 * k
+            g, an = dibujo_etiqueta(s, cx, y, k, col)
+        out += g
+        cx += an + 8 * k
+    return out, y + 43 * k
 
 
 class Lienzo:
@@ -136,23 +223,36 @@ class Lienzo:
                           "cubic-bezier(.23,1,.32,1)", "opacity:0;")
             self.add(f'<rect class="{c}" x="{x - 4}" y="{y - 4}" width="9" height="9" rx="2" fill="{COLORES[i % 6]}"/>')
 
-    def guardar(self, nombre):
-        css = "".join(self.css) + "@media(prefers-reduced-motion:reduce){*{animation:none!important}}"
-        cuerpo, h = "".join(self.el), self.h
+    def guardar(self, nombre, titular=None, parrafo=None, etiquetas=()):
+        """Con titular genera dos archivos: escritorio y móvil (-m), con el texto bajo la animación."""
+        css, cuerpo, h = "".join(self.css), "".join(self.el), self.h
         if self.cab:
             ico, s = self.cab
             h += 72
             cuerpo = (f'<rect x="24" y="22" width="52" height="52" rx="14" fill="{OK}"/>{icono(ico, 35, 33, 30, BG)}'
                       f'<g fill="{FG}">{"".join(TIT.glifos(s, 94, 58, 28))}</g><g transform="translate(0 72)">{cuerpo}</g>')
-        a, b = self.luces
-        fondo = (f'<defs><clipPath id="borde"><rect width="{self.w}" height="{h}" rx="20"/></clipPath>'
-                 + "".join(f'<radialGradient id="luz{i}"><stop stop-color="{c}" stop-opacity=".34"/><stop offset="1" stop-color="{c}" stop-opacity="0"/></radialGradient>'
-                           for i, c in enumerate((a, b)))
-                 + f'</defs><g clip-path="url(#borde)"><rect width="{self.w}" height="{h}" fill="{BG}"/>'
-                 f'<ellipse cx="{self.w}" cy="0" rx="430" ry="{h * .9:.0f}" fill="url(#luz0)"/>'
-                 f'<ellipse cx="0" cy="{h}" rx="430" ry="{h * .9:.0f}" fill="url(#luz1)"/></g>')
-        svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{self.w}" height="{h}" viewBox="0 0 {self.w} {h}" role="img">'
-               f'<title>{self.titulo}</title><style>{css}</style>{fondo}{cuerpo}</svg>')
+        if not titular:
+            self.escribir(nombre, marco(self.w, h, self.titulo, css, cuerpo, self.luces))
+            return
+        for suf, w, k, m, tt, tp, ke in (("", 900, 1, 36, 30, 22, 1), ("-m", 450, .5, 22, 25, 19.5, .95)):
+            if suf and self.cab:  # en móvil el título se compone a su propio tamaño
+                g = Parrafos()
+                y = g.poner(TIT, s, 76, 42, 21, w - 96, 26, FG)
+                arriba = max(y - 10, 66)
+                dib = (f'<rect x="20" y="18" width="44" height="44" rx="12" fill="{OK}"/>{icono(ico, 29, 27, 26, BG)}{g.svg()}'
+                       f'<g transform="translate(0 {arriba - 36}) scale(.5)">{cuerpo[cuerpo.index('<g transform="translate(0 72)">'):]}</g>')
+                y0 = arriba + self.h * k
+            else:
+                dib, y0 = f'<g transform="scale({k})">{cuerpo}</g>', h * k
+            g = Parrafos()
+            dib += f'<rect x="{m}" y="{y0 + 6:.0f}" width="{w - 2 * m}" height="1.5" fill="{LINE}"/>'
+            y = g.poner(TIT, titular, m, y0 + 20 + tt, tt, w - 2 * m, tt * 1.22, FG)
+            y = g.poner(TXT, parrafo, m, y + 6, tp, w - 2 * m, tp * 1.5, CLARO, FG)
+            e, y = fila_etiquetas(etiquetas, m, y - tp * .6, w - 2 * m, ke)
+            self.escribir(nombre.replace(".svg", f"{suf}.svg"), marco(w, y + 14, self.titulo, css, dib + g.svg() + e, self.luces))
+
+    @staticmethod
+    def escribir(nombre, svg):
         (SALIDA / nombre).write_text(svg, encoding="utf-8")
         print(nombre, len(svg) // 1024, "KB")
 
@@ -295,61 +395,218 @@ def terminal():
     L.guardar("claude-code.svg")
 
 
-# etiqueta: (icono, color de fondo)
+# tecnología: icono
 TECNO = {
-    "Claude Code": ("claudecode", "#C15F3C"), ".NET": ("dotnet", "#512BD4"), "TypeScript": ("typescript", "#2F6FB5"),
-    "React": ("react", "#087EA4"), "Node.js": ("nodedotjs", "#3F7F2F"), "Next.js": ("nextdotjs", "#111111"),
-    "Astro": ("astro", "#9B2FCB"), "Tailwind": ("tailwindcss", "#0E7C9B"), "Expo": ("expo", "#33394A"),
-    "Python": ("python", "#3572A5"), "PostgreSQL": ("postgresql", "#3F62D8"), "SQL Server": ("database", "#BE2A25"),
-    "NestJS": ("nestjs", "#D01F42"), "Django": ("django", "#0F5B3E"), "GitHub Actions": ("githubactions", "#1F6FD6"),
-    "Cloudflare": ("cloudflare", "#B8560B"), "Hono": ("hono", "#C44F00"), "MCP": ("modelcontextprotocol", "#111111"),
-    "EF Core": ("layers", "#6D3FC4"), "XAdES-BES": ("pen-line", "#A8336F"), "IIS": ("server", "#0B6CAD"),
-    "Clean Architecture": ("layers", "#0B7A6B"), "Playwright": ("drama", "#23803A"), "ZKTeco": ("fingerprint-pattern", "#0B7D57"),
-    "Windows Server": ("server", "#0B6CAD"),
+    "Claude Code": "claudecode",
+    ".NET": "dotnet",
+    "TypeScript": "typescript",
+    "React": "react",
+    "Node.js": "nodedotjs",
+    "Next.js": "nextdotjs",
+    "Astro": "astro",
+    "Tailwind": "tailwindcss",
+    "Expo": "expo",
+    "Python": "python",
+    "PostgreSQL": "postgresql",
+    "SQL Server": "database",
+    "NestJS": "nestjs",
+    "Django": "django",
+    "GitHub Actions": "githubactions",
+    "Cloudflare": "cloudflare",
+    "Hono": "hono",
+    "MCP": "modelcontextprotocol",
+    "EF Core": "layers",
+    "XAdES-BES": "pen-line",
+    "IIS": "server",
+    "Clean Architecture": "layers",
+    "Playwright": "drama",
+    "ZKTeco": "fingerprint-pattern",
+    "Windows Server": "server",
 }
+VISIBLE = {".NET": "C#"}  # el icono ya dice .NET
 
 
 def etiquetas():
-    """Una imagen por tecnología, para que en el móvil pasen de línea como texto."""
+    """Etiquetas sueltas de la última sección, para que en el móvil pasen de línea."""
     (SALIDA / "tags").mkdir(exist_ok=True)
-    for s, (n, col) in TECNO.items():
-        w = round(46 + TXT.ancho(s, 17) + 14)
-        dib = (marca if n in ICONOS["marcas"] else icono)(n, 14, 8, 20, "#fff")
-        svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="36" viewBox="0 0 {w} 36" role="img"><title>{s}</title>'
-               f'<rect x=".75" y=".75" width="{w - 1.5}" height="34.5" rx="10" fill="{col}" stroke="#fff" stroke-opacity=".3" stroke-width="1.5"/>'
-               f'{dib}<g fill="#fff">{"".join(TXT.glifos(s, 44, 24, 17))}</g></svg>')
-        nombre = s.lower().replace(".", "").replace(" ", "-")
-        (SALIDA / "tags" / f"{nombre}.svg").write_text(svg, encoding="utf-8")
+    for s, col in zip(("Next.js", "Astro", "Tailwind", "Cloudflare", "Windows Server"), (AMBAR, CORAL, ROSA, VIOLETA, CIAN)):
+        g, w = dibujo_etiqueta(s, 0, 0, col=col)
+        (SALIDA / "tags" / f'{s.lower().replace(".", "").replace(" ", "-")}.svg').write_text(
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="36" viewBox="0 0 {w} 36" role="img"><title>{s}</title>{g}</svg>', encoding="utf-8")
 
 
 def secciones():
     """Títulos de sección: franja con un degradado que se desplaza."""
-    for nombre, s, ico, (a, b, c) in (("agentes", "Desarrollo con agentes", "bot", (AMBAR, CORAL, ROSA)),
-                                      ("proyectos", "Proyectos", "rocket", (CIAN, MENTA, LIMA)),
-                                      ("herramientas", "También uso", "wrench", (ROSA, VIOLETA, CIAN))):
+    for nombre, s, sub, ico, (a, b, c) in (
+            ("agentes", "Desarrollo con agentes", "Yo defino el rumbo, los agentes ejecutan", "bot", (AMBAR, CORAL, ROSA)),
+            ("proyectos", "Proyectos", "Sistemas privados, hechos en equipo", "rocket", (CIAN, MENTA, LIMA)),
+            ("herramientas", "También uso", "", "wrench", (ROSA, VIOLETA, CIAN))):
         paradas = "".join(f'<stop offset="{i / 4}" stop-color="{x}"/>' for i, x in enumerate((a, b, c, b, a)))
-        svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="900" height="96" viewBox="0 0 900 96" role="img"><title>{s}</title>'
-               f'<style>@keyframes d{{to{{transform:translateX(-1800px)}}}}.d{{animation:d 14s linear infinite}}'
-               f'@media(prefers-reduced-motion:reduce){{*{{animation:none!important}}}}</style>'
-               f'<defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="1800" spreadMethod="repeat">{paradas}</linearGradient>'
-               f'<clipPath id="m"><rect width="900" height="96" rx="20"/></clipPath></defs>'
-               f'<g clip-path="url(#m)"><rect class="d" width="3600" height="96" fill="url(#g)"/></g>'
-               f'<rect x="22" y="20" width="56" height="56" rx="16" fill="#1A1440"/>{icono(ico, 34, 32, 32, b)}'
-               f'<g fill="#1A1440">{"".join(TIT.glifos(s, 98, 62, 40))}</g></svg>')
-        (SALIDA / f"titulo-{nombre}.svg").write_text(svg, encoding="utf-8")
+        for suf, w, h, li, ti, ts in (("", 900, 124 if sub else 96, 64, 40, 22), ("-m", 450, 88 if sub else 72, 46, 24, 16.5)):
+            g = Parrafos()
+            x = li + 44 if suf == "" else li + 32
+            y = g.poner(TIT, s, x, h / 2 + (ti * .02 if sub else ti * .35), ti, w - x, ti, "#1A1440")
+            if sub:
+                g.poner(TXT, sub, x, y - ti + ts * 1.55, ts, w - x - 14, ts * 1.2, "#1A1440")
+            svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}" role="img"><title>{s}</title>'
+                   f'<style>@keyframes d{{to{{transform:translateX(-1800px)}}}}.d{{animation:d 14s linear infinite}}'
+                   f'@media(prefers-reduced-motion:reduce){{*{{animation:none!important}}}}</style>'
+                   f'<defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="1800" spreadMethod="repeat">{paradas}</linearGradient>'
+                   f'<clipPath id="m"><rect width="{w}" height="{h}" rx="20"/></clipPath></defs>'
+                   f'<g clip-path="url(#m)"><rect class="d" width="3600" height="{h}" fill="url(#g)"/></g>'
+                   f'<rect x="20" y="{(h - li) / 2}" width="{li}" height="{li}" rx="{li * .28:.0f}" fill="#1A1440"/>{icono(ico, 20 + li * .22, h / 2 - li * .28, li * .56, b)}'
+                   f'{g.svg()}</svg>')
+            (SALIDA / f"titulo-{nombre}{suf}.svg").write_text(svg, encoding="utf-8")
 
 
-def resumen():
-    """Cinco áreas de trabajo; cada una da un salto por turno."""
-    L = Lienzo(900, 190, "Facturación, contabilidad, bodegas, producción y biometría", 7.5, luces=(AMBAR, CIAN))
-    for i, (s, ico, col) in enumerate((("Facturación", "receipt-text", AMBAR), ("Contabilidad", "calculator", CORAL), ("Bodegas", "warehouse", CIAN),
-                                       ("Producción", "factory", ROSA), ("Biometría", "fingerprint-pattern", MENTA))):
-        x, t = 22 + 173 * i, .4 + 1.3 * i
-        c = L.anim([(t, "transform:translateY(0)"), (t + .3, "transform:translateY(-12px)"), (t + .75, "transform:translateY(0)")],
-                   "cubic-bezier(.45,0,.55,1)")
-        L.add(f'<g class="{c}"><rect x="{x}" y="28" width="164" height="136" rx="18" fill="{col}"/>{icono(ico, x + 57, 46, 50, BG)}'
-              f'<g fill="{BG}">{"".join(TXT.glifos(s, x + 82, 140, 24, "middle"))}</g></g>')
-    L.guardar("resumen.svg")
+def presentacion():
+    for suf, w in (("", 900), ("-m", 450)):
+        mov = bool(suf)
+        L, g = Lienzo(w, 0, "Presentación de Eddy Castro", 7.5, luces=(ROSA, CIAN)), Parrafos()
+        m = 22 if mov else 40
+        t = 33 if mov else 52
+        y = g.poner(TXT, "Hola, soy Eddy", m, 48 if mov else 62, 20 if mov else 24, w, 0, AMBAR)
+        y = g.poner(TIT, "Convierto procesos de negocio en **software**", m, y + t * 1.3, t, w - 2 * m, t * 1.14, FG, ROSA)
+        y = g.poner(TIT, "que llega a **producción**.", m, y, t, w - 2 * m, t * 1.14, FG, CIAN)
+        tp = 19.5 if mov else 24
+        y = g.poner(TXT, "**Software Engineer** en Ecuador, con formación en la **Escuela Politécnica Nacional**. Me encargo de todo el recorrido:",
+                    m, y - (4 if mov else 10), tp, w - 2 * m, tp * 1.45, CLARO, AMBAR)
+        # recorrido: la luz avanza de un paso al siguiente
+        pasos = (("Requisito", "clipboard-list", AMBAR), ("Dominio", "boxes", CORAL), ("Código", "code-xml", ROSA),
+                 ("Pruebas", "flask-conical", CIAN), ("Despliegue", "rocket", MENTA))
+        an, d, cy = (w - 2 * m) / 5, 52 if mov else 76, y + (24 if mov else 38)
+        x0 = m + an / 2
+        L.cable(f"M{x0:.0f} {cy:.0f}L{x0 + 4 * an:.0f} {cy:.0f}")
+        for i, (s, ico, col) in enumerate(pasos):
+            x, a = x0 + an * i, .3 + 1.25 * i
+            if i < 4:
+                L.pulso(f"M{x + d / 2:.0f} {cy:.0f}L{x + an - d / 2:.0f} {cy:.0f}", a + .75, a + 1.2, pasos[i + 1][2], 40)
+            r = f'x="{x - d / 2:.1f}" y="{cy - d / 2:.1f}" width="{d}" height="{d}" rx="{d * .28:.0f}"'
+            ti = d * .5
+            L.add(f'<rect {r} fill="{PANEL}" stroke="{col}" stroke-width="2.5"/>{icono(ico, x - ti / 2, cy - ti / 2, ti, col)}')
+            c = L.visible([(a, 7)], .3)
+            L.add(f'<g class="{c}"><rect {r} fill="{col}"/>{icono(ico, x - ti / 2, cy - ti / 2, ti, BG)}</g>')
+            L.texto(s, x, cy + d / 2 + (24 if mov else 32), 15 if mov else 22, FG, "middle")
+        L.add(g.svg())
+        L.h = round(cy + d / 2 + (44 if mov else 58))
+        L.guardar(f"presentacion{suf}.svg")
+
+
+def areas():
+    """Seis áreas, cada una con una miniatura en movimiento de 96 x 96."""
+    rnd = random.Random(12)
+    cresta = "".join(f'<path d="{curva(t)}"/>' for t in huella(131, 136, 5, 23.4, rnd))
+
+    def factura(L, c):
+        a = L.visible([(1.2, 5.6)])
+        lineas = "".join(f'<rect class="{L.anim([(.3 + .25 * i, "transform:scaleX(.05)"), (.8 + .25 * i, "transform:scaleX(1)"), (5.6, "transform:scaleX(1)"), (5.9, "transform:scaleX(.05)")], base="transform-box:fill-box;transform-origin:left;")}" '
+                         f'x="26" y="{22 + 14 * i}" width="{44 - 9 * i}" height="6" rx="3" fill="{c}"/>' for i in range(3))
+        return (f'<rect x="14" y="6" width="68" height="84" rx="9" fill="{c}" fill-opacity=".18" stroke="{c}" stroke-width="3"/>{lineas}'
+                f'<g class="{a}"><circle cx="70" cy="74" r="19" fill="{c}"/><path d="M61 74l7 7l12 -14" fill="none" stroke="{BG}" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></g>')
+
+    def balance(L, c):
+        a = L.anim([(.3, "transform:rotate(0)"), (1.2, "transform:rotate(-14deg)"), (2.3, "transform:rotate(9deg)"), (3.2, "transform:rotate(0)")],
+                   "cubic-bezier(.45,0,.55,1)", "transform-origin:48px 52px;")
+        return (f'<path d="M48 52L34 86H62Z" fill="{c}" fill-opacity=".4"/><g class="{a}"><rect x="2" y="48" width="92" height="7" rx="3.5" fill="{FG}"/>'
+                f'<rect x="6" y="20" width="30" height="28" rx="6" fill="{c}"/><rect x="60" y="20" width="30" height="28" rx="6" fill="{c}" fill-opacity=".65"/></g>')
+
+    def cajas(L, c):
+        o = f'<rect x="2" y="86" width="92" height="5" rx="2.5" fill="{c}" fill-opacity=".45"/>'
+        for i, (x, y) in enumerate(((10, 52), (52, 52), (31, 16))):
+            a = L.anim([(.3 + .8 * i, "opacity:0;transform:translateY(-22px)"), (.8 + .8 * i, "opacity:1;transform:translateY(0)"),
+                        (5.6, "opacity:1;transform:translateY(0)"), (5.9, "opacity:0;transform:translateY(0)")], "cubic-bezier(.23,1,.32,1)")
+            o += f'<g class="{a}"><rect x="{x}" y="{y}" width="36" height="32" rx="6" fill="{c}"/><path d="M{x + 18} {y}v11" stroke="{BG}" stroke-width="5"/></g>'
+        return o
+
+    def barras(L, c):
+        o = f'<rect x="2" y="86" width="92" height="5" rx="2.5" fill="{c}" fill-opacity=".45"/>'
+        for i, h in enumerate((34, 72, 52, 24)):
+            a = L.anim([(.3, "transform:scaleY(.3)"), (1.4 + .2 * i, "transform:scaleY(1)"), (3 + .2 * i, "transform:scaleY(.55)"),
+                        (4.4, "transform:scaleY(1)"), (6, "transform:scaleY(.3)")], base="transform-box:fill-box;transform-origin:bottom;")
+            o += f'<rect class="{a}" x="{6 + 22 * i}" y="{84 - h}" width="17" height="{h}" rx="5" fill="{c}" fill-opacity="{1 - .15 * i:.2f}"/>'
+        return o
+
+    def dedo(L, c):
+        a = L.anim([(0, "transform:translateY(0)"), (2.8, "transform:translateY(84px)"), (5.6, "transform:translateY(0)")], "cubic-bezier(.45,0,.55,1)")
+        return (f'<g transform="scale(.366)" fill="none" stroke="{c}" stroke-width="13" stroke-linecap="round">{cresta}</g>'
+                f'<rect class="{a}" x="0" y="4" width="96" height="4" rx="2" fill="{FG}"/>')
+
+    def codigo(L, c):
+        L.css.append("@keyframes brinca{50%{transform:translateY(-7px)}}.b{animation:brinca 1.1s cubic-bezier(.77,0,.175,1) infinite}")
+        return f'<g class="b">{marca("claudecode", 0, 2, 96, c)}</g>'
+
+    datos = (("Facturación", "Comprobantes firmados y **autorizados por el SRI**", AMBAR, "#4A2F12", factura),
+             ("Contabilidad", "Asientos **siempre cuadrados** y datos por empresa", CORAL, "#4D2019", balance),
+             ("Bodegas", "Pedidos, **aprobaciones** y guías de remisión", CIAN, "#0F3A56", cajas),
+             ("Producción", "Lotes, rendimiento y **costo por kilo**", ROSA, "#4B1840", barras),
+             ("Biometría", "Huella en cada sitio, **incluso sin internet**", MENTA, "#0F4238", dedo),
+             ("Agentes de IA", "**Claude Code** con pruebas y revisión", "#F09A7A", "#47231A", codigo))
+    for suf, w, cols, tw, th in (("", 900, 3, 276, 226), ("-m", 450, 1, 418, 136)):
+        L, g = Lienzo(w, 0, "Áreas en las que trabajo", 6, luces=(AMBAR, VIOLETA)), Parrafos()
+        for i, (s, desc, col, fondo, dib) in enumerate(datos):
+            x, y = 16 + (tw + 20) * (i % cols), 16 + (th + (20 if cols == 3 else 12)) * (i // cols)
+            L.add(f'<rect x="{x}" y="{y}" width="{tw}" height="{th}" rx="18" fill="{fondo}" stroke="{col}" stroke-opacity=".65" stroke-width="2"/>')
+            if cols == 3:
+                L.add(f'<g transform="translate({x + 22} {y + 20})">{dib(L, col)}</g>')
+                g.poner(TIT, s, x + 22, y + 152, 24, tw, 0, col)
+                g.poner(TXT, desc, x + 22, y + 180, 18, tw - 36, 24, CLARO, FG)
+            else:
+                L.add(f'<g transform="translate({x + 18} {y + 20})">{dib(L, col)}</g>')
+                g.poner(TIT, s, x + 134, y + 46, 23, tw, 0, col)
+                g.poner(TXT, desc, x + 134, y + 76, 18.5, tw - 146, 25, CLARO, FG)
+        L.add(g.svg())
+        L.h = 16 + (th + (20 if cols == 3 else 12)) * (6 // cols) - (4 if cols == 3 else -4)
+        L.guardar(f"areas{suf}.svg")
+
+
+def practicas():
+    datos = (("Contexto versionado", "**CLAUDE.md** y **AGENTS.md** guardan las reglas de negocio y las decisiones de cada proyecto.", "book-open", AMBAR),
+             ("Skills y subagentes", "Procedimientos **reutilizables** para arquitectura, interfaz, pruebas y revisión.", "brain", ROSA),
+             ("Grafos de código", "El agente consulta **cómo se relaciona todo** antes de modificar algo.", "waypoints", CIAN))
+    for suf, w, cols, tw, th in (("", 900, 3, 276, 250), ("-m", 450, 1, 418, 152)):
+        L, g = Lienzo(w, 0, "Prácticas de trabajo con agentes", 6, luces=(CIAN, CORAL)), Parrafos()
+        for i, (s, desc, ico, col) in enumerate(datos):
+            x, y = 16 + (tw + 20) * (i % cols), 16 + (th + 12) * (i // cols)
+            c = L.anim([(.4 + 1.8 * i, "transform:rotate(0)"), (.6 + 1.8 * i, "transform:rotate(-10deg)"), (.9 + 1.8 * i, "transform:rotate(8deg)"),
+                        (1.2 + 1.8 * i, "transform:rotate(0)")], base="transform-box:fill-box;transform-origin:center;")
+            L.add(f'<rect x="{x}" y="{y}" width="{tw}" height="{th}" rx="18" fill="{PANEL}" stroke="{col}" stroke-opacity=".65" stroke-width="2"/>'
+                  f'<g class="{c}"><rect x="{x + 20}" y="{y + 20}" width="56" height="56" rx="16" fill="{col}"/>{icono(ico, x + 32, y + 32, 32, BG)}</g>')
+            if cols == 3:
+                g.poner(TIT, s, x + 20, y + 112, 19.5, tw, 0, col)
+                g.poner(TXT, desc, x + 20, y + 142, 18, tw - 34, 25, CLARO, FG)
+            else:
+                g.poner(TIT, s, x + 92, y + 42, 21, tw, 0, col)
+                g.poner(TXT, desc, x + 92, y + 70, 18, tw - 104, 24, CLARO, FG)
+        L.add(g.svg())
+        L.h = 32 + (th if cols == 3 else 3 * th + 24)
+        L.guardar(f"practicas{suf}.svg")
+
+
+def otros_textos():
+    datos = (("DConta", "Contabilidad multiempresa: cada documento genera su **asiento cuadrado** y los datos de cada empresa quedan **aislados**.",
+              "scale", AMBAR, ("TypeScript", "Hono", "PostgreSQL")),
+             ("DIKA Nexus", "Mensajería empresarial con canales, **videollamadas** y permisos según el organigrama, en web y móvil.",
+              "messages-square", ROSA, ("NestJS", "React", "Expo", "PostgreSQL")),
+             ("DIKA Nube", "Archivos con cuotas, **subidas reanudables** y enlaces compartidos.", "cloud-upload", CIAN, (".NET", "React", "SQL Server")),
+             ("Orbe", "Mesa de ayuda donde el **historial** de cada ticket no se puede alterar.", "ticket", MENTA, ("Django", "React", "SQL Server")))
+    for suf, w in (("", 900), ("-m", 450)):
+        L, g, y = Lienzo(w, 0, "DConta, DIKA Nexus, DIKA Nube y Orbe", 6, luces=(CIAN, VIOLETA)), Parrafos(), 16
+        mov = bool(suf)
+        for i, (s, desc, ico, col, tec) in enumerate(datos):
+            x = 84 if mov else 112
+            t = 18.5 if mov else 21
+            y2 = g.poner(TIT, s, x, y + 38, 22 if mov else 26, w, 32 if mov else 34, col)
+            y2 = g.poner(TXT, desc, x, y2, t, w - x - 24, t * 1.42, CLARO, FG)
+            e, y3 = fila_etiquetas(tec, x, y2 - 12, w - x - 20, .85 if mov else .95, col)
+            d = 48 if mov else 64
+            L.add(f'<rect x="20" y="{y + 14}" width="{d}" height="{d}" rx="{d * .28:.0f}" fill="{col}"/>{icono(ico, 20 + d * .22, y + 14 + d * .22, d * .56, BG)}{e}')
+            y = y3 + 10
+            if i < 3:
+                L.add(f'<rect x="{x}" y="{y:.0f}" width="{w - x - 24}" height="1.5" fill="{LINE}"/>')
+                y += 6
+        L.add(g.svg())
+        L.h = round(y + 8)
+        L.guardar(f"otros-detalle{suf}.svg")
 
 
 def tecnologias():
@@ -362,11 +619,13 @@ def tecnologias():
           f'<stop offset="1" stop-color="#000"/></linearGradient><mask id="v"><rect width="900" height="220" fill="url(#f)"/></mask></defs>')
     for j, fila in enumerate(filas):
         y, x, g = 28 + 88 * j, 0, ""
-        for s in fila:
-            n, col = TECNO[s]
+        for i, s in enumerate(fila):
+            n, col = TECNO[s], COLORES[(i + 3 * j) % 6]
+            s = VISIBLE.get(s, s)
+            ti = 48 if n == "dotnet" else 36
             w = 64 + 14 + TXT.ancho(s, 27) + 38
-            g += f'<rect x="{x:.1f}" y="{y}" width="64" height="64" rx="16" fill="{col}" stroke="#fff" stroke-opacity=".35" stroke-width="2"/>'
-            g += (marca if n in ICONOS["marcas"] else icono)(n, x + 13, y + 13, 38, "#fff")
+            g += f'<rect x="{x:.1f}" y="{y}" width="64" height="64" rx="18" fill="{col}"/>'
+            g += (marca if n in ICONOS["marcas"] else icono)(n, x + 32 - ti / 2, y + 32 - ti / 2, ti, BG)
             g += f'<g fill="{FG}">{"".join(TXT.glifos(s, x + 78, y + 42, 27))}</g>'
             x += w
         a, b = (0, -x) if j == 0 else (-x, 0)
@@ -446,7 +705,9 @@ def facturacion():
     L.add(f'<g transform="rotate(-7 772 202)"><g class="{c}"><rect x="672" y="178" width="200" height="46" rx="8" '
           f'fill="{BG}" stroke="{OK}" stroke-width="4"/><g fill="{OK}">'
           f'{"".join(TIT.glifos("AUTORIZADA", 772, 209, 22, "middle"))}</g></g></g>')
-    L.guardar("facturacion.svg")
+    L.guardar("facturacion.svg", "Si se cae la red, la factura **se reintenta y no se duplica**.",
+              "Microservicio que firma comprobantes y los envía al SRI para **varias aplicaciones y empresas**. Trabaja con una **cola persistente** y claves de idempotencia. También emite notas de crédito y controla el saldo de cada factura.",
+              ('TypeScript', 'Node.js', 'SQL Server', 'XAdES-BES'))
 
 
 def abastecimiento():
@@ -471,7 +732,9 @@ def abastecimiento():
     c = L.anim(mov, base=f"transform:translateX({d}px);")
     L.add(f'<g class="{c}">{icono("truck", xs[0] - 27, 38, 54, FG)}</g>')
     L.chispas(xs[5], y, llega[5], 54)
-    L.guardar("abastecimiento.svg")
+    L.guardar("abastecimiento.svg", "Del pedido en campo a la recepción, con **cada aprobación registrada**.",
+              "Controla presupuesto, **doble aprobación**, lotes, guías de remisión y facturas entre una bodega central y las de cada campo. Las versiones nuevas entran con **despliegue azul/verde**, sin interrumpir a nadie.",
+              ('.NET', 'EF Core', 'SQL Server', 'GitHub Actions', 'IIS'))
 
 
 def costeo():
@@ -492,7 +755,9 @@ def costeo():
                     (7.7, "transform:scaleY(.02)")], base="transform-box:fill-box;transform-origin:bottom;")
         L.add(f'<rect class="{c}" x="{x + 8}" y="{base - h}" width="{w - 16}" height="{h}" rx="6" fill="{(ROSA, CORAL, AMBAR, MENTA, CIAN)[i]}"/>')
         L.texto(s, x + w / 2, 232, 22, FG, "middle")
-    L.guardar("costeo.svg")
+    L.guardar("costeo.svg", "Cuánto **cuesta** y cuánto **deja** cada kilo.",
+              "**Reemplazó las hojas de Excel** de una planta cárnica: el lote nace del XML de la factura de compra y el sistema calcula rendimiento, merma, costo y margen por corte. También construí el **costeo por turno y lote** de una planta de agua embotellada.",
+              ('.NET', 'Clean Architecture', 'React', 'Playwright'))
 
 
 def biometria():
@@ -519,14 +784,16 @@ def biometria():
         L.pulso(der, 6.4 + .3 * i, 7.1 + .3 * i, largo=12)
     c = L.visible([(3.2, 6.4)], final=0)
     L.texto("en espera", 450, 230, 20, MUTED, "middle", clase=c)
-    L.guardar("biometria.svg")
+    L.guardar("biometria.svg", "Sigue registrando **aunque no haya internet**.",
+              "Un agente local lee los equipos de huella de cada sitio y envía los registros **al instante**. Si se corta la conexión, los guarda y los **sincroniza al volver**. La web muestra quién comió, dónde y en qué horario.",
+              ('.NET', 'Python', 'PostgreSQL', 'ZKTeco'))
 
 
 if __name__ == "__main__":
     TIT, TXT = Letra(sys.argv[1], wght=780, wdth=118), Letra(sys.argv[1], wght=560, wdth=100)
     MONO = Letra(sys.argv[2], wght=500)
     noche = tema("#1A1440", "#2A2160", "#5A4DA0", LIMA)
-    for f, t in ((portada, noche), (agentes, noche), (tecnologias, noche), (resumen, noche), (otros, noche),
+    for f, t in ((portada, noche), (agentes, noche), (tecnologias, noche), (presentacion, noche), (areas, noche), (practicas, noche), (otros, noche), (otros_textos, noche),
                  (terminal, tema("#2E1620", "#44222E", "#8A4B52", LIMA, "#E6C3BC")),
                  (facturacion, tema("#33170F", "#4E2718", "#95593A", AMBAR, "#EBCDB8")),
                  (abastecimiento, tema("#0B2440", "#143A5E", "#35719C", CIAN, "#B9DAEE")),
