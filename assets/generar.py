@@ -223,7 +223,7 @@ class Lienzo:
                           "cubic-bezier(.23,1,.32,1)", "opacity:0;")
             self.add(f'<rect class="{c}" x="{x - 4}" y="{y - 4}" width="9" height="9" rx="2" fill="{COLORES[i % 6]}"/>')
 
-    def guardar(self, nombre, titular=None, parrafo=None, etiquetas=()):
+    def guardar(self, nombre, titular=None, parrafo=None, etiquetas=(), quien=None, aporta=None):
         """Con titular genera dos archivos: escritorio y móvil (-m), con el texto bajo la animación."""
         css, cuerpo, h = "".join(self.css), "".join(self.el), self.h
         if self.cab:
@@ -248,8 +248,27 @@ class Lienzo:
             dib += f'<rect x="{m}" y="{y0 + 6:.0f}" width="{w - 2 * m}" height="1.5" fill="{LINE}"/>'
             y = g.poner(TIT, titular, m, y0 + 20 + tt, tt, w - 2 * m, tt * 1.22, FG)
             y = g.poner(TXT, parrafo, m, y + 6, tp, w - 2 * m, tp * 1.5, CLARO, FG)
-            e, y = fila_etiquetas(etiquetas, m, y - tp * .6, w - 2 * m, ke)
+            # dos recuadros: a quién sirve y qué aporta
+            y -= tp * .55
+            tb, an = tp - 2, (w - 2 * m - 16) / 2 if not suf else w - 2 * m
+            cajas, fin = [], y
+            for i, (rot, dibujo, txt) in enumerate((("A quién sirve", "users", quien), ("Qué aporta", "trending-up", aporta))):
+                x, y1 = (m + i * (an + 16), y) if not suf else (m, fin + 12 * i)
+                g.poner(TIT, rot, x + 54, y1 + 33, 18, an, 0, OK)
+                f = g.poner(TXT, txt, x + 18, y1 + 66, tb, an - 32, tb * 1.42, CLARO, FG) - tb * 1.42 + 18
+                cajas.append((x, y1, dibujo))
+                fin = max(fin, f)
+                if suf:
+                    dib += self.caja(x, y1, an, f - y1, dibujo)
+            if not suf:
+                dib += "".join(self.caja(x, y1, an, fin - y1, d) for x, y1, d in cajas)
+            e, y = fila_etiquetas(etiquetas, m, fin + 18, w - 2 * m, ke)
             self.escribir(nombre.replace(".svg", f"{suf}.svg"), marco(w, y + 14, self.titulo, css, dib + g.svg() + e, self.luces))
+
+    @staticmethod
+    def caja(x, y, w, h, ico):
+        return (f'<rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" rx="14" fill="{PANEL}" stroke="{LINE}" stroke-width="1.5"/>'
+                f'{icono(ico, x + 18, y + 14, 24, OK)}')
 
     @staticmethod
     def escribir(nombre, svg):
@@ -285,45 +304,93 @@ def curva(pts):
     return "M" + "L".join(f"{x:.1f} {y:.1f}" for x, y in pts)
 
 
+def orbita(L, cx, cy, k):
+    """Icono compuesto: un núcleo con las iniciales y los sistemas girando alrededor."""
+    anillos = ((84 * k, 26, (("receipt-text", AMBAR), ("fingerprint-pattern", MENTA), ("truck", CIAN))),
+               (146 * k, -44, (("factory", ROSA), ("calculator", CORAL), ("messages-square", VIOLETA), ("cloud-upload", CIAN), ("ticket", LIMA))))
+    L.css.append("@keyframes giro{to{transform:rotate(360deg)}}@keyframes flujo{to{stroke-dashoffset:-24}}.fl{animation:flujo 1.2s linear infinite}")
+    for j, (radio, dur, sistemas) in enumerate(anillos):
+        sentido, t = "normal" if dur > 0 else "reverse", (50 - 2 * j) * k
+        contra = "reverse" if dur > 0 else "normal"
+        L.css.append(f".o{j}{{animation:giro {abs(dur)}s linear infinite {sentido};transform-origin:{cx}px {cy}px}}"
+                     f".c{j}{{animation:giro {abs(dur)}s linear infinite {contra};transform-box:fill-box;transform-origin:center}}")
+        L.add(f'<circle cx="{cx}" cy="{cy}" r="{radio:.1f}" fill="none" stroke="{LINE}" stroke-width="2" stroke-dasharray="3 9" stroke-linecap="round"/>')
+        g = ""
+        for i, (ico, col) in enumerate(sistemas):
+            a = 2 * math.pi * i / len(sistemas) - math.pi / 2 + .5 * j
+            x, y = cx + radio * math.cos(a), cy + radio * math.sin(a)
+            g += f'<path class="fl" d="M{x:.1f} {y:.1f}L{cx} {cy}" stroke="{col}" stroke-opacity=".55" stroke-width="2.5" stroke-dasharray="4 8"/>'
+        for i, (ico, col) in enumerate(sistemas):
+            a = 2 * math.pi * i / len(sistemas) - math.pi / 2 + .5 * j
+            x, y = cx + radio * math.cos(a), cy + radio * math.sin(a)
+            g += (f'<g class="c{j}"><rect x="{x - t / 2:.1f}" y="{y - t / 2:.1f}" width="{t:.1f}" height="{t:.1f}" rx="{t * .3:.1f}" fill="{col}" stroke="{BG}" stroke-width="4"/>'
+                  f'{icono(ico, x - t * .29, y - t * .29, t * .58, BG)}</g>')
+        L.add(f'<g class="o{j}">{g}</g>')
+    n = 74 * k
+    L.css.append("@keyframes late{50%{transform:scale(1.35);opacity:0}}.la{animation:late 3s cubic-bezier(.23,1,.32,1) infinite;transform-box:fill-box;transform-origin:center}")
+    r = f'x="{cx - n / 2:.1f}" y="{cy - n / 2:.1f}" width="{n:.1f}" height="{n:.1f}" rx="{n * .3:.1f}"'
+    L.add(f'<defs><linearGradient id="nucleo" x2="1" y2="1"><stop stop-color="{AMBAR}"/><stop offset=".5" stop-color="{ROSA}"/><stop offset="1" stop-color="{VIOLETA}"/></linearGradient></defs>'
+          f'<rect class="la" {r} fill="none" stroke="{ROSA}" stroke-width="3" opacity=".7"/><rect {r} fill="url(#nucleo)" stroke="{BG}" stroke-width="5"/>'
+          f'<g fill="{BG}">{"".join(TIT.glifos("EC", cx, cy + n * .14, n * .4, "middle"))}</g>')
+
+
 def portada():
-    L = Lienzo(900, 340, "Eddy Castro, Software Engineer", 7, luces=(ROSA, CIAN))
+    nombres = ("receipt-text", "truck", "database", "warehouse", "code-xml", "messages-square")
     ease = "cubic-bezier(.23,1,.32,1)"
-    L.css.append(f"@keyframes sube{{from{{opacity:0;transform:translateY(46px)}}}}.s{{animation:sube .9s {ease} backwards}}")
-    L.css.append("@keyframes deriva{to{transform:translate(30px,30px)}}.d{animation:deriva 5s linear infinite}")
-    L.add(f'<defs><pattern id="p" width="30" height="30" patternUnits="userSpaceOnUse"><circle cx="3" cy="3" r="1.6" fill="{LINE}"/></pattern>'
-          f'<clipPath id="m"><rect width="900" height="340" rx="20"/></clipPath>'
-          f'<linearGradient id="arco" gradientUnits="userSpaceOnUse" x1="610" y1="40" x2="820" y2="290">'
-          + "".join(f'<stop offset="{i / 5}" stop-color="{c}"/>' for i, c in enumerate(COLORES))
-          + f'</linearGradient></defs>'
-          f'<g clip-path="url(#m)"><rect class="d" x="-30" y="-30" width="960" height="400" fill="url(#p)" opacity=".55"/></g>')
-    for i, p in enumerate(TIT.glifos("Eddy", 56, 128, 92) + TIT.glifos("Castro", 56, 216, 92)):
-        L.add(f'<g class="s" fill="{FG}" style="animation-delay:{.15 + i * .06:.2f}s">{p}</g>')
-    L.texto("Software Engineer", 58, 268, 32, AMBAR, clase="s r1")
-    # la línea final rota entre tres frases
-    for i, f in enumerate(("Del requerimiento al servidor en producción", "Sistemas .NET, TypeScript y Python",
-                           "Desarrollo con agentes y Claude Code")):
-        a = 7 * i / 3
-        lado = "opacity:{};transform:translateY({}px)"
-        pasos = [(a, lado.format(0, 14)), (a + .35, lado.format(1, 0)), (a + 2, lado.format(1, 0)), (a + 2.33, lado.format(0, -14))]
-        c = L.anim(pasos, ease, f"opacity:{int(i == 0)};")
-        L.texto(f, 58, 304, 21, MUTED, clase=c)
-    L.css.append(".r1{animation-delay:.85s!important}")
-    # huella: se dibuja una vez y luego un lector la recorre en bucle
-    cx, cy, arriba, abajo = 716, 170, 34, 296
-    L.css.append(f"@keyframes traza{{from{{stroke-dashoffset:1}}}}.h{{animation:traza 1.4s {ease} backwards}}")
-    for pts in huella(cx, cy, 10, 11.8, random.Random(12)):
-        d = curva(pts)
-        y = sum(p[1] for p in pts) / len(pts)
-        L.add(f'<path class="h" style="animation-delay:{.2 + (y - arriba) / 260:.2f}s" d="{d}" pathLength="1" '
-              f'stroke-dasharray="1" fill="none" stroke="#6A67B5" stroke-width="5" stroke-linecap="round"/>')
-        t = 2 + 2 * (y - arriba) / (abajo - arriba)
-        c = L.anim([(t, "opacity:0"), (t + .2, "opacity:1"), (5.8, "opacity:1"), (6.5, "opacity:0")], "ease-out")
-        L.add(f'<path class="{c}" d="{d}" fill="none" stroke="url(#arco)" stroke-width="5" stroke-linecap="round"/>')
-    c = L.anim([(1.8, "opacity:0;transform:translateY(0)"), (2, "opacity:1;transform:translateY(0)"),
-                (4, f"opacity:1;transform:translateY({abajo - arriba}px)"),
-                (4.3, f"opacity:0;transform:translateY({abajo - arriba}px)")], "linear", "opacity:0;")
-    L.add(f'<rect class="{c}" x="{cx - 132}" y="{arriba}" width="264" height="4" rx="2" fill="{FG}"/>')
-    L.guardar("portada.svg")
+    for suf, w, h, cx, cy in (("", 900, 400, 694, 200), ("-m", 450, 600, 225, 408)):
+        mov = bool(suf)
+        L = Lienzo(w, h, "Eddy Castro, Software Engineer", 9, luces=(ROSA, CIAN))
+        # fondo: los iconos de los sistemas suben en diagonal sin fin
+        paso, filas, cols = 100, h // 100 + 3, w // 100 + 3
+        L.css.append(f"@keyframes deriva{{to{{transform:translate(-{paso * 3}px,-{paso * 2}px)}}}}.d{{animation:deriva 48s linear infinite}}")
+        iconos = "".join(f'<use href="#i{(c % 3) + 3 * (f % 2)}" x="{c * paso + (f % 2) * 50}" y="{f * paso}"/>'
+                         for f in range(filas + 2) for c in range(-1, cols + 3))
+        defs = "".join(f'<g id="i{i}">{icono(n, 0, 0, 34, COLORES[i])}</g>' for i, n in enumerate(nombres))
+        eje, ini, fin = ('x2="0" y2="1"', .36, .5) if mov else ("", .46, .62)
+        L.add(f'<defs>{defs}<linearGradient id="v" {eje}><stop offset="{ini}" stop-color="#000"/><stop offset="{fin}" stop-color="#fff"/></linearGradient>'
+              f'<mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="{w}" height="{h}"><rect width="{w}" height="{h}" rx="20" fill="url(#v)"/></mask></defs>'
+              f'<g mask="url(#m)" opacity=".26"><g class="d">{iconos}</g></g>')
+        orbita(L, cx, cy, 1.05 if mov else 1.08)
+        m, t = (26, 60) if mov else (52, 92)
+        L.css.append(f"@keyframes sube{{from{{opacity:0;transform:translateY(46px)}}}}.s{{animation:sube .9s {ease} backwards}}")
+        y1 = 76 if mov else 146
+        lineas = TIT.glifos("Eddy", m, y1, t) + TIT.glifos("Castro", m, y1 + t * .96, t)
+        for i, g in enumerate(lineas):
+            L.add(f'<g class="s" fill="{FG}" style="animation-delay:{.1 + i * .05:.2f}s">{g}</g>')
+        y = y1 + t * .96
+        L.texto("Software Engineer", m + 2, y + (38 if mov else 52), 24 if mov else 34, AMBAR, clase="s r1")
+        L.css.append(".r1{animation-delay:.7s!important}")
+        for i, f in enumerate(("Del requerimiento a producción", "Software que la gente usa cada día", "Desarrollo con agentes y Claude Code")):
+            a, lado = 3 * i, "opacity:{};transform:translateY({}px)"
+            c = L.anim([(a, lado.format(0, 14)), (a + .35, lado.format(1, 0)), (a + 2.6, lado.format(1, 0)), (a + 2.95, lado.format(0, -14))],
+                       ease, f"opacity:{int(i == 0)};")
+            L.texto(f, m + 2, y + (66 if mov else 90), 18 if mov else 22, CLARO, clase=c)
+        L.guardar(f"portada{suf}.svg")
+
+
+def impacto():
+    """Tres cifras comprobadas en la documentación y el código de los sistemas."""
+    datos = (("+10.000", "personas en el padrón de los comedores", "users", MENTA), ("9", "comedores que registran con huella", "utensils", AMBAR),
+             ("6", "sistemas conectados al mismo facturador", "receipt-text", ROSA))
+    for suf, w, tw, th in (("", 900, 276, 172), ("-m", 450, 418, 96)):
+        L, g = Lienzo(w, 0, "Alcance de los sistemas", 6, luces=(MENTA, VIOLETA)), Parrafos()
+        for i, (n, s, ico, col) in enumerate(datos):
+            mov = bool(suf)
+            x, y = (16, 16 + (th + 12) * i) if mov else (16 + (tw + 20) * i, 16)
+            c = L.anim([(.3 + 1.6 * i, "transform:scale(1)"), (.6 + 1.6 * i, "transform:scale(1.07)"), (1.1 + 1.6 * i, "transform:scale(1)")],
+                       "cubic-bezier(.45,0,.55,1)", "transform-box:fill-box;transform-origin:left;")
+            L.add(f'<rect x="{x}" y="{y}" width="{tw}" height="{th}" rx="18" fill="{PANEL}" stroke="{col}" stroke-opacity=".65" stroke-width="2"/>')
+            if mov:
+                L.add(icono(ico, x + tw - 44, y + 14, 26, col))
+                L.add(f'<g class="{c}" fill="{col}">{"".join(TIT.glifos(n, x + 20, y + 48, 38))}</g>')
+                g.poner(TXT, s, x + 20, y + 78, 18, tw, 0, CLARO)
+            else:
+                L.add(icono(ico, x + tw - 54, y + 22, 32, col))
+                L.add(f'<g class="{c}" fill="{col}">{"".join(TIT.glifos(n, x + 22, y + 72, 40))}</g>')
+                g.poner(TXT, s, x + 22, y + 112, 20, tw - 40, 27, CLARO)
+        L.add(g.svg())
+        L.h = 32 + (th if not suf else 3 * th + 24)
+        L.guardar(f"impacto{suf}.svg")
 
 
 def agentes():
@@ -583,12 +650,12 @@ def practicas():
 
 
 def otros_textos():
-    datos = (("DConta", "Contabilidad multiempresa: cada documento genera su **asiento cuadrado** y los datos de cada empresa quedan **aislados**.",
+    datos = (("DConta", "Contabilidad multiempresa: cada documento genera su **asiento cuadrado** y los datos de cada empresa quedan **aislados**. Ayuda a contadores que llevan varias empresas a **cerrar el mes sin descuadres** ni trabajo repetido.",
               "scale", AMBAR, ("TypeScript", "Hono", "PostgreSQL")),
-             ("DIKA Nexus", "Mensajería empresarial con canales, **videollamadas** y permisos según el organigrama, en web y móvil.",
+             ("DIKA Nexus", "Mensajería empresarial con canales, **videollamadas** y permisos según el organigrama. Reúne en un lugar privado lo que antes se repartía entre **WhatsApp, correo y otras herramientas**, para oficina y campo.",
               "messages-square", ROSA, ("NestJS", "React", "Expo", "PostgreSQL")),
-             ("DIKA Nube", "Archivos con cuotas, **subidas reanudables** y enlaces compartidos.", "cloud-upload", CIAN, (".NET", "React", "SQL Server")),
-             ("Orbe", "Mesa de ayuda donde el **historial** de cada ticket no se puede alterar.", "ticket", MENTA, ("Django", "React", "SQL Server")))
+             ("DIKA Nube", "Archivos con cuotas, **subidas reanudables** y enlaces compartidos. Da a cada persona **un espacio propio** para guardar y compartir su trabajo, aunque se corte la conexión a mitad de una subida.", "cloud-upload", CIAN, (".NET", "React", "SQL Server")),
+             ("Orbe", "Mesa de ayuda donde el **historial** de cada ticket no se puede alterar. Ordena los pedidos que las áreas hacen a Sistemas, que antes llegaban por **correo y Excel**, y muestra a cada quien en qué va el suyo.", "ticket", MENTA, ("Django", "React", "SQL Server")))
     for suf, w in (("", 900), ("-m", 450)):
         L, g, y = Lienzo(w, 0, "DConta, DIKA Nexus, DIKA Nube y Orbe", 6, luces=(CIAN, VIOLETA)), Parrafos(), 16
         mov = bool(suf)
@@ -707,7 +774,9 @@ def facturacion():
           f'{"".join(TIT.glifos("AUTORIZADA", 772, 209, 22, "middle"))}</g></g></g>')
     L.guardar("facturacion.svg", "Si se cae la red, la factura **se reintenta y no se duplica**.",
               "Microservicio que firma comprobantes y los envía al SRI para **varias aplicaciones y empresas**. Trabaja con una **cola persistente** y claves de idempotencia. También emite notas de crédito y controla el saldo de cada factura.",
-              ('TypeScript', 'Node.js', 'SQL Server', 'XAdES-BES'))
+              ('TypeScript', 'Node.js', 'SQL Server', 'XAdES-BES'),
+              "Equipos de ventas y contabilidad de **varias empresas**, que facturan desde el sistema que ya conocen.",
+              "Evita **digitar dos veces** en el portal del SRI. El cliente recibe por correo su factura ya autorizada.")
 
 
 def abastecimiento():
@@ -734,7 +803,9 @@ def abastecimiento():
     L.chispas(xs[5], y, llega[5], 54)
     L.guardar("abastecimiento.svg", "Del pedido en campo a la recepción, con **cada aprobación registrada**.",
               "Controla presupuesto, **doble aprobación**, lotes, guías de remisión y facturas entre una bodega central y las de cada campo. Las versiones nuevas entran con **despliegue azul/verde**, sin interrumpir a nadie.",
-              ('.NET', 'EF Core', 'SQL Server', 'GitHub Actions', 'IIS'))
+              ('.NET', 'EF Core', 'SQL Server', 'GitHub Actions', 'IIS'),
+              "Bodegueros, cocineros, supervisores y gerentes de campo, muchos en zonas con **mala conexión**.",
+              "Cada persona ve **qué espera su respuesta** y cada producto se puede rastrear desde la bodega hasta el campamento.")
 
 
 def costeo():
@@ -757,7 +828,9 @@ def costeo():
         L.texto(s, x + w / 2, 232, 22, FG, "middle")
     L.guardar("costeo.svg", "Cuánto **cuesta** y cuánto **deja** cada kilo.",
               "**Reemplazó las hojas de Excel** de una planta cárnica: el lote nace del XML de la factura de compra y el sistema calcula rendimiento, merma, costo y margen por corte. También construí el **costeo por turno y lote** de una planta de agua embotellada.",
-              ('.NET', 'Clean Architecture', 'React', 'Playwright'))
+              ('.NET', 'Clean Architecture', 'React', 'Playwright'),
+              "Personal de planta, compras y gerencia, que antes armaba estas cuentas en **hojas de cálculo**.",
+              "Permite poner precios con el **costo real** a la vista y detectar dónde se pierde producto.")
 
 
 def biometria():
@@ -786,14 +859,16 @@ def biometria():
     L.texto("en espera", 450, 230, 20, MUTED, "middle", clase=c)
     L.guardar("biometria.svg", "Sigue registrando **aunque no haya internet**.",
               "Un agente local lee los equipos de huella de cada sitio y envía los registros **al instante**. Si se corta la conexión, los guarda y los **sincroniza al volver**. La web muestra quién comió, dónde y en qué horario.",
-              ('.NET', 'Python', 'PostgreSQL', 'ZKTeco'))
+              ('.NET', 'Python', 'PostgreSQL', 'ZKTeco'),
+              "Trabajadores que comen en **nueve comedores** y el personal que los atiende y factura el servicio.",
+              "Basta con **poner el dedo**: evita comidas duplicadas y respalda cada consumo que se cobra.")
 
 
 if __name__ == "__main__":
     TIT, TXT = Letra(sys.argv[1], wght=780, wdth=118), Letra(sys.argv[1], wght=560, wdth=100)
     MONO = Letra(sys.argv[2], wght=500)
     noche = tema("#1A1440", "#2A2160", "#5A4DA0", LIMA)
-    for f, t in ((portada, noche), (agentes, noche), (tecnologias, noche), (presentacion, noche), (areas, noche), (practicas, noche), (otros, noche), (otros_textos, noche),
+    for f, t in ((portada, noche), (impacto, noche), (agentes, noche), (tecnologias, noche), (presentacion, noche), (areas, noche), (practicas, noche), (otros, noche), (otros_textos, noche),
                  (terminal, tema("#2E1620", "#44222E", "#8A4B52", LIMA, "#E6C3BC")),
                  (facturacion, tema("#33170F", "#4E2718", "#95593A", AMBAR, "#EBCDB8")),
                  (abastecimiento, tema("#0B2440", "#143A5E", "#35719C", CIAN, "#B9DAEE")),
